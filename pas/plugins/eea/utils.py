@@ -2,9 +2,10 @@
 
 import typing
 
-from pas.plugins.authomatic.interfaces import (
-    DEFAULT_ID as DEFAULT_AUTHOMATIC_ID,
-)
+try:
+    from pas.plugins.authomatic.config import DEFAULT_ID as DEFAULT_AUTHOMATIC_ID
+except ImportError:
+    from pas.plugins.authomatic.interfaces import DEFAULT_ID as DEFAULT_AUTHOMATIC_ID
 
 from plone import api
 
