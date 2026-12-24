@@ -55,9 +55,7 @@ class TestSyncScriptStartup(unittest.TestCase):
 
         with tempfile.NamedTemporaryFile("w", delete=False) as conf_file:
             conf_file.write(
-                "<postgresql>\n"
-                "  dsn host='conf-db' dbname='eea'\n"
-                "</postgresql>\n"
+                "<postgresql>\n  dsn host='conf-db' dbname='eea'\n</postgresql>\n"
             )
             conf_path = conf_file.name
         try:
@@ -154,9 +152,7 @@ class TestSyncScriptStartup(unittest.TestCase):
             mock.patch.object(sync.time, "sleep") as sleep,
         ):
             with self.assertRaises(ValueError):
-                sync._start_zope(
-                    "/app/etc/relstorage.conf", retries=3, delay=1
-                )
+                sync._start_zope("/app/etc/relstorage.conf", retries=3, delay=1)
 
         self.assertEqual(mock_make.call_count, 1)
         self.assertEqual(sleep.call_count, 0)
