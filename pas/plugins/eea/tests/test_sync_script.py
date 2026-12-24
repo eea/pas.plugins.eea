@@ -187,12 +187,8 @@ class TestSyncScriptStartup(unittest.TestCase):
                     side_effect=[OperationalError("DNS"), None],
                 )
             )
-            stack.enter_context(
-                mock.patch.object(sync.Zope2, "_began_startup", 0)
-            )
-            stack.enter_context(
-                mock.patch.object(sync.Zope2, "bobo_application", None)
-            )
+            stack.enter_context(mock.patch.object(sync.Zope2, "_began_startup", 0))
+            stack.enter_context(mock.patch.object(sync.Zope2, "bobo_application", None))
             stack.enter_context(mock.patch.object(sync.time, "sleep"))
             with self.assertRaises(RuntimeError):
                 sync._start_zope(
@@ -213,9 +209,7 @@ class TestSyncScriptStartup(unittest.TestCase):
                     clear=True,
                 )
             )
-            logs = stack.enter_context(
-                self.assertLogs(sync.logger, level="WARNING")
-            )
+            logs = stack.enter_context(self.assertLogs(sync.logger, level="WARNING"))
             sync._wait_for_db_dns(None)
 
         self.assertIn("StopIteration", logs.output[-1])
@@ -240,9 +234,7 @@ class TestSyncScriptStartup(unittest.TestCase):
                 )
             )
             stack.enter_context(mock.patch.object(sync.time, "sleep"))
-            logs = stack.enter_context(
-                self.assertLogs(sync.logger, level="WARNING")
-            )
+            logs = stack.enter_context(self.assertLogs(sync.logger, level="WARNING"))
             sync._wait_for_db_dns(None)
 
         self.assertIn("gaierror", logs.output[-1])
