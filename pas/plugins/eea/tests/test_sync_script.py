@@ -176,3 +176,73 @@ class TestSyncScriptStartup(unittest.TestCase):
 
             self.assertEqual(mock_make.call_count, 1)
             self.assertEqual(sleep.call_count, 0)
+
+    def test_start_zope_fails_when_retry_does_not_open_database(self):
+        """Raise instead of running the sync if a retry leaves no Zope app."""
+        with ExitStack() as stack:
+            mock_make = stack.enter_context(
+                mock.patch.object(
+                    sync,
+                    "make_wsgi_app",
+                    side_effect=[OperationalError("DNS"), None],
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(sync.Zope2, "_began_startup", 0)
+            )
+            stack.enter_context(
+                mock.patch.object(sync.Zope2, "bobo_application", None)
+            )
+            stack.enter_context(mock.patch.object(sync.time, "sleep"))
+            with self.assertRaises(RuntimeError):
+                sync._start_zope(
+                    "/app/etc/relstorage.conf",
+                    retries=3,
+                    delay=1,
+                )
+
+        self.assertEqual(mock_make.call_count, 2)
+
+    def test_wait_for_db_dns_logs_instead_of_aborting_the_sync(self):
+        """Log DNS parse errors and exhausted DNS retries without raising."""
+        with ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.dict(
+                    os.environ,
+                    {"RELSTORAGE_DSN": "host='' dbname='eea'"},
+                    clear=True,
+                )
+            )
+            logs = stack.enter_context(
+                self.assertLogs(sync.logger, level="WARNING")
+            )
+            sync._wait_for_db_dns(None)
+
+        self.assertIn("StopIteration", logs.output[-1])
+
+        gai_err = socket.gaierror(
+            -3,
+            "Temporary failure in name resolution",
+        )
+        with ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.dict(
+                    os.environ,
+                    {"RELSTORAGE_DSN": "host='postgres' dbname='eea'"},
+                    clear=True,
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    sync.socket,
+                    "getaddrinfo",
+                    side_effect=gai_err,
+                )
+            )
+            stack.enter_context(mock.patch.object(sync.time, "sleep"))
+            logs = stack.enter_context(
+                self.assertLogs(sync.logger, level="WARNING")
+            )
+            sync._wait_for_db_dns(None)
+
+        self.assertIn("gaierror", logs.output[-1])

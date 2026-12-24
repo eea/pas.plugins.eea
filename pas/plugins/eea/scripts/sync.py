@@ -141,6 +141,18 @@ def wait_for_dns(
                 time.sleep(delay)
 
 
+def _wait_for_db_dns(zope_conf):
+    """Wait for database DNS before Zope starts, without failing the sync."""
+    try:
+        wait_for_dns(_extract_db_hosts(zope_conf))
+    except Exception as exc:
+        logger.warning(
+            "Database DNS check failed (%s: %s). Starting Zope anyway.",
+            type(exc).__name__,
+            exc,
+        )
+
+
 def _is_transient_db_error(exc):
     """Return True for transient network or database operational errors."""
     return (
@@ -161,7 +173,7 @@ def _start_zope(
     for attempt in range(1, retries + 1):
         try:
             make_wsgi_app({}, zope_conf)
-            return
+            break
         except Exception as exc:
             if (
                 Zope2.bobo_application is not None
@@ -178,6 +190,8 @@ def _start_zope(
             )
             Zope2._began_startup = 0
             time.sleep(delay)
+    if Zope2.bobo_application is None:
+        raise RuntimeError("Zope started without opening the database")
 
 
 def run_standalone():
@@ -192,7 +206,7 @@ def run_standalone():
         help="Path to zope.conf",
     )
     args = parser.parse_args()
-    wait_for_dns(_extract_db_hosts(args.zope_conf))
+    _wait_for_db_dns(args.zope_conf)
     _start_zope(args.zope_conf)
     app = Zope2.app()
     app = makerequest(app)
