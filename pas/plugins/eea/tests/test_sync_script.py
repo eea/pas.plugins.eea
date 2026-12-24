@@ -4,7 +4,10 @@ import os
 import socket
 import tempfile
 import unittest
+from contextlib import ExitStack
 from unittest import mock
+
+import Zope2.App.startup
 
 from pas.plugins.eea.scripts import sync
 
@@ -27,11 +30,21 @@ class TestSyncScriptStartup(unittest.TestCase):
             [("db1.internal", 6432), ("db2.internal", 6432)],
         )
 
-    def test_parse_dsn_hosts_uri_and_skips_unix_sockets(self):
-        """Parse postgresql URI and ignore Unix socket paths."""
+    def test_parse_dsn_hosts_uri_single_multi_and_unix_sockets(self):
+        """Parse single/multi-host postgresql URIs and skip Unix sockets."""
         self.assertEqual(
             sync._parse_dsn_hosts("postgresql://zope:pw@db.local:5433/eea"),
             [("db.local", 5433)],
+        )
+        self.assertEqual(
+            sync._parse_dsn_hosts(
+                "postgresql://zope:pw@h1.local:5432,h2.local:5433/eea"
+            ),
+            [("h1.local", 5432), ("h2.local", 5433)],
+        )
+        self.assertEqual(
+            sync._parse_dsn_hosts("postgresql://[::1]:5432/eea"),
+            [("::1", 5432)],
         )
         self.assertEqual(
             sync._parse_dsn_hosts("host='/var/run/postgresql' dbname='eea'"),
@@ -73,14 +86,15 @@ class TestSyncScriptStartup(unittest.TestCase):
             -3,
             "Temporary failure in name resolution",
         )
-        with (
-            mock.patch.object(
-                sync.socket,
-                "getaddrinfo",
-                side_effect=[gai_err, gai_err, [("ok",)]],
-            ) as mock_getaddrinfo,
-            mock.patch.object(sync.time, "sleep") as sleep,
-        ):
+        with ExitStack() as stack:
+            mock_getaddrinfo = stack.enter_context(
+                mock.patch.object(
+                    sync.socket,
+                    "getaddrinfo",
+                    side_effect=[gai_err, gai_err, [("ok",)]],
+                )
+            )
+            sleep = stack.enter_context(mock.patch.object(sync.time, "sleep"))
             sync.wait_for_dns([("postgres", 5432)], retries=4, delay=1)
 
         self.assertEqual(mock_getaddrinfo.call_count, 3)
@@ -92,67 +106,73 @@ class TestSyncScriptStartup(unittest.TestCase):
             -3,
             "Temporary failure in name resolution",
         )
-        with (
-            mock.patch.object(
-                sync.socket,
-                "getaddrinfo",
-                side_effect=gai_err,
-            ),
-            mock.patch.object(sync.time, "sleep") as sleep,
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(
+                    sync.socket,
+                    "getaddrinfo",
+                    side_effect=gai_err,
+                )
+            )
+            sleep = stack.enter_context(mock.patch.object(sync.time, "sleep"))
             with self.assertRaises(socket.gaierror):
                 sync.wait_for_dns([("postgres", 5432)], retries=3, delay=1)
 
         self.assertEqual(sleep.call_count, 2)
 
-    def test_start_zope_resets_startup_flag_on_transient_db_error(self):
-        """Reset Zope2._began_startup and retry OperationalError."""
+    def test_start_zope_reenters_startup_wsgi_on_transient_db_error(self):
+        """Reset Zope2._began_startup so Zope2.startup_wsgi() re-runs startup."""
+        calls = []
 
-        def fake_make_wsgi_app(_cfg, _conf):
-            sync.Zope2._began_startup = 1
-            if fake_make_wsgi_app.calls == 0:
-                fake_make_wsgi_app.calls += 1
+        def fake_startup():
+            calls.append(1)
+            if len(calls) == 1:
                 raise OperationalError("Temporary failure in name resolution")
-            fake_make_wsgi_app.calls += 1
             sync.Zope2.bobo_application = object()
 
-        fake_make_wsgi_app.calls = 0
+        def call_real_startup_wsgi(_cfg, _conf):
+            sync.Zope2.startup_wsgi()
 
-        with (
-            mock.patch.object(
-                sync,
-                "make_wsgi_app",
-                side_effect=fake_make_wsgi_app,
-            ),
-            mock.patch.object(sync.Zope2, "_began_startup", 0),
-            mock.patch.object(
-                sync.Zope2,
-                "bobo_application",
-                None,
-            ),
-            mock.patch.object(sync.time, "sleep") as sleep,
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(
+                    sync,
+                    "make_wsgi_app",
+                    side_effect=call_real_startup_wsgi,
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    Zope2.App.startup,
+                    "startup",
+                    side_effect=fake_startup,
+                )
+            )
+            stack.enter_context(mock.patch.object(sync.Zope2, "_configure_wsgi"))
+            stack.enter_context(mock.patch.object(sync.Zope2, "_began_startup", 0))
+            stack.enter_context(mock.patch.object(sync.Zope2, "bobo_application", None))
+            sleep = stack.enter_context(mock.patch.object(sync.time, "sleep"))
             sync._start_zope("/app/etc/relstorage.conf", retries=3, delay=1)
-            self.assertEqual(fake_make_wsgi_app.calls, 2)
+            self.assertEqual(len(calls), 2)
             self.assertEqual(sleep.call_count, 1)
 
     def test_start_zope_does_not_retry_non_transient_errors(self):
-        """Fail immediately on non-transient startup exceptions."""
-        with (
-            mock.patch.object(
-                sync,
-                "make_wsgi_app",
-                side_effect=ValueError("bad config"),
-            ) as mock_make,
-            mock.patch.object(
-                sync.Zope2,
-                "bobo_application",
-                None,
-            ),
-            mock.patch.object(sync.time, "sleep") as sleep,
-        ):
-            with self.assertRaises(ValueError):
-                sync._start_zope("/app/etc/relstorage.conf", retries=3, delay=1)
+        """Fail immediately on non-transient and filesystem OSError exceptions."""
+        for exc in (ValueError("bad config"), FileNotFoundError("no such conf")):
+            with ExitStack() as stack:
+                mock_make = stack.enter_context(
+                    mock.patch.object(
+                        sync,
+                        "make_wsgi_app",
+                        side_effect=exc,
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(sync.Zope2, "bobo_application", None)
+                )
+                sleep = stack.enter_context(mock.patch.object(sync.time, "sleep"))
+                with self.assertRaises(type(exc)):
+                    sync._start_zope("/app/etc/relstorage.conf", retries=3, delay=1)
 
-        self.assertEqual(mock_make.call_count, 1)
-        self.assertEqual(sleep.call_count, 0)
+            self.assertEqual(mock_make.call_count, 1)
+            self.assertEqual(sleep.call_count, 0)

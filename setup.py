@@ -52,7 +52,16 @@ setup(
         # 'Documentation': 'https://pas.plugins.eea.readthedocs.io/en/latest/',
     },
     license="GPL version 2",
-    packages=find_namespace_packages(include=["pas.*"]),
+    packages=find_namespace_packages(
+        include=["pas.*"],
+        exclude=[
+            "*.locales.*",
+            "*.profiles",
+            "*.profiles.*",
+            "*.static",
+            "*.static.*",
+        ],
+    ),
     include_package_data=True,
     zip_safe=False,
     python_requires=">=3.7",

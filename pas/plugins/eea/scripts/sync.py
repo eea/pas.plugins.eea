@@ -44,16 +44,35 @@ parser.add_argument(
 )
 
 
+def _parse_uri_hosts(dsn):
+    """Extract (host, port) pairs from a single- or multi-host libpq URI."""
+    parsed = urlparse(dsn)
+    host_section = parsed.netloc.rsplit("@", 1)[-1]
+    hosts = []
+    for entry in host_section.split(","):
+        entry = entry.strip()
+        if not entry or entry.startswith("/") or "$(" in entry:
+            continue
+        if entry.startswith("["):
+            host, _, rest = entry[1:].partition("]")
+            raw_port = rest[1:] if rest.startswith(":") else ""
+        elif ":" in entry:
+            host, raw_port = entry.rsplit(":", 1)
+        else:
+            host, raw_port = entry, ""
+        port = int(raw_port) if raw_port.isdigit() else 5432
+        if host:
+            hosts.append((host, port))
+    return hosts
+
+
 def _parse_dsn_hosts(dsn):
     """Extract (host, port) pairs from a libpq URI or key-value DSN."""
     if not dsn:
         return []
     stripped = dsn.strip()
     if stripped.startswith(("postgresql://", "postgres://")):
-        parsed = urlparse(stripped)
-        if parsed.hostname and not parsed.hostname.startswith("/"):
-            return [(parsed.hostname, parsed.port or 5432)]
-        return []
+        return _parse_uri_hosts(stripped)
 
     host_match = _DSN_HOST_RE.search(stripped)
     if not host_match:
@@ -124,7 +143,13 @@ def wait_for_dns(
 
 def _is_transient_db_error(exc):
     """Return True for transient network or database operational errors."""
-    return isinstance(exc, OSError) or type(exc).__name__ == "OperationalError"
+    return (
+        isinstance(
+            exc,
+            (socket.gaierror, socket.herror, ConnectionError, TimeoutError),
+        )
+        or type(exc).__name__ == "OperationalError"
+    )
 
 
 def _start_zope(
