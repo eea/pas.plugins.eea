@@ -3,6 +3,9 @@ Changelog
 
 1.8-dev0 - (unreleased)
 ---------------------------
+* Fix: Retry database DNS resolution and transient startup connection errors in
+  ``sync_eea_entra``.
+  [avoinea]
 
 1.7 - (2026-02-05)
 ---------------------------
